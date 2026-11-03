@@ -5,6 +5,7 @@ import threading
 from thetadata_etl.config import Settings
 from thetadata_etl.datasets import (
     MIN_SYMBOL_ROWS,
+    OPTION_CONTRACT_KEY_TABLE,
     OPTION_DATA_TABLE,
     OPTION_OPEN_INTEREST_TABLE,
     OPTION_VOLUME_TABLE,
@@ -131,6 +132,15 @@ def create_option_open_interest_sql() -> str:
         f"    {_sql_name('date')} DATE,\n"
         f"    {_sql_name('right')} VARCHAR,\n"
         f"    {_sql_name('total_open_interest')} BIGINT\n)"
+    )
+
+
+def create_option_contract_key_sql() -> str:
+    return (
+        f"CREATE TABLE IF NOT EXISTS {OPTION_CONTRACT_KEY_TABLE} (\n"
+        f"    {_sql_name('symbol')} VARCHAR,\n"
+        f"    {_sql_name('date')} DATE,\n"
+        f"    {_sql_name('right')} VARCHAR\n)"
     )
 
 
@@ -282,22 +292,59 @@ def summary_gap_symbols_sql(symbols: list[str]) -> str:
     symbol = _sql_name("symbol")
     day = _sql_name("date")
     right = _sql_name("right")
+    key = "k"
     return f"""
-SELECT DISTINCT {symbol} FROM (
-    SELECT d.{symbol} AS {symbol}
-    FROM {OPTION_DATA_TABLE} AS d
+SELECT DISTINCT gaps.{symbol} FROM (
+    SELECT {key}.{symbol} AS {symbol}
+    FROM {OPTION_CONTRACT_KEY_TABLE} AS {key}
     ANTI JOIN {OPTION_VOLUME_TABLE} AS volume
-        ON volume.{symbol} = d.{symbol} AND volume.{day} = d.{day}
-    WHERE d.{symbol} IN ({quoted})
+        ON volume.{symbol} = {key}.{symbol} AND volume.{day} = {key}.{day}
     UNION
-    SELECT d.{symbol} AS {symbol}
-    FROM {OPTION_DATA_TABLE} AS d
+    SELECT {key}.{symbol} AS {symbol}
+    FROM {OPTION_CONTRACT_KEY_TABLE} AS {key}
     ANTI JOIN {OPTION_OPEN_INTEREST_TABLE} AS interest
-        ON interest.{symbol} = d.{symbol}
-        AND interest.{day} = d.{day}
-        AND interest.{right} = d.{right}
-    WHERE d.{symbol} IN ({quoted})
-)
+        ON interest.{symbol} = {key}.{symbol}
+        AND interest.{day} = {key}.{day}
+        AND interest.{right} = {key}.{right}
+) AS gaps
+WHERE gaps.{symbol} IN ({quoted})
+""".strip()
+
+
+def contract_key_insert_sql(object_key: str) -> str:
+    key = _option_csv_key(object_key)
+    symbol = _sql_name("symbol")
+    day = _sql_name("date")
+    right = _sql_name("right")
+    return f"""
+INSERT INTO {OPTION_CONTRACT_KEY_TABLE} ({symbol}, {day}, {right})
+SELECT csv.{symbol}, csv.{day}, csv.{right}
+FROM read_csv(
+    's3://securities-data/{key}',
+    header = true,
+    columns = {_option_csv_columns()}
+) AS csv
+ANTI JOIN {OPTION_CONTRACT_KEY_TABLE} AS existing
+    ON existing.{symbol} = csv.{symbol}
+    AND existing.{day} = csv.{day}
+    AND existing.{right} = csv.{right}
+GROUP BY csv.{symbol}, csv.{day}, csv.{right}
+""".strip()
+
+
+def contract_key_backfill_sql() -> str:
+    symbol = _sql_name("symbol")
+    day = _sql_name("date")
+    right = _sql_name("right")
+    return f"""
+INSERT INTO {OPTION_CONTRACT_KEY_TABLE} ({symbol}, {day}, {right})
+SELECT d.{symbol}, d.{day}, d.{right}
+FROM {OPTION_DATA_TABLE} AS d
+ANTI JOIN {OPTION_CONTRACT_KEY_TABLE} AS existing
+    ON existing.{symbol} = d.{symbol}
+    AND existing.{day} = d.{day}
+    AND existing.{right} = d.{right}
+GROUP BY d.{symbol}, d.{day}, d.{right}
 """.strip()
 
 
@@ -335,6 +382,13 @@ def backfill_count_sql(symbols: list[str], start: str, end: str) -> str:
         f"SELECT count(*) FROM {OPTION_DATA_TABLE} "
         f"WHERE symbol IN ({quoted}) AND {_date_window(start, end)}"
     )
+
+
+def _option_csv_key(object_key: str) -> str:
+    try:
+        return require_option_part_key(object_key)
+    except ValueError:
+        return require_backfill_part_key(object_key)
 
 
 def _symbol_list(symbols: list[str]) -> str:
@@ -482,6 +536,23 @@ def ensure_option_tables(client: QuackCatalog, catalog_uri: str) -> None:
     client.execute(create_option_data_sql())
     client.execute(create_option_volume_sql())
     client.execute(create_option_open_interest_sql())
+    client.execute(create_option_contract_key_sql())
+
+
+def require_contract_keys(client: QuackCatalog) -> None:
+    """Fail closed when contracts exist and their key table has not been filled."""
+    if not client.execute(f"SELECT 1 FROM {OPTION_DATA_TABLE} LIMIT 1"):
+        return
+    if client.execute(f"SELECT 1 FROM {OPTION_CONTRACT_KEY_TABLE} LIMIT 1"):
+        return
+    raise RuntimeError(
+        "option_contract_key is empty while option_data has contracts"
+    )
+
+
+def populate_contract_keys(client: QuackCatalog, catalog_uri: str) -> None:
+    ensure_option_tables(client, catalog_uri)
+    client.execute(contract_key_backfill_sql())
 
 
 def append_option_part(
@@ -509,6 +580,7 @@ def append_option_part(
         if any(symbol not in summarized for symbol in validated):
             volume_skip = [symbol for symbol in validated if symbol in summarized]
             client.execute(volume_insert_sql(key, volume_skip))
+        client.execute(contract_key_insert_sql(key))
         client.execute(open_interest_insert_sql(key))
     after = client.scalar(option_count_sql(day))
     return after - before
@@ -588,6 +660,7 @@ def append_backfill_part(
     ensure_option_tables(client, catalog_uri)
     before = client.scalar(backfill_count_sql(validated, start, end))
     client.execute(backfill_insert_sql(key))
+    client.execute(contract_key_insert_sql(key))
     client.execute(backfill_volume_sql(key))
     client.execute(backfill_open_interest_sql(key))
     _write_missing_summaries(client, validated)

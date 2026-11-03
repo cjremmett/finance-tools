@@ -285,8 +285,9 @@ that session reads the marker and returns the stored row count.
 
 `ThetaDataOptionBackfillWorkflow` fills price, volume, and open interest for
 every symbol in that same stock and option-underlying join. The window is the
-trading sessions from one calendar year before the latest session, up to but
-not including that latest session. Weekends and full closures are skipped.
+trading sessions on or after the Options Value plan's first access date,
+2020-01-01, up to but not including the latest session. Weekends and full
+closures are skipped.
 Early closes are included. The latest session stays with the 7:00 a.m. job.
 
 ```bash
@@ -301,11 +302,13 @@ short, or that ThetaData rejects, is split, and a single session uses the same
 loader as the daily job. Empty chains are stored as empty checkpoints. Rows
 already in `option_data` for that symbol and date are not inserted again.
 `option_symbol_volume` gets the daily volume total. `option_symbol_open_interest`
-gets one open-interest total per right (`call` and `put`). A stored symbol-day
-with either summary missing is filled from `option_data`, including a symbol
-whose checkpoint marker already covers the window, and that fill does not call
-ThetaData. A symbol is finished only when every session in the window has a
-checkpoint and every stored contract day has both summaries. The next morning
+gets one open-interest total per right (`call` and `put`). The same append
+writes `option_contract_key`, one row per symbol, date, and right.
+A stored symbol-day with either summary missing is found from that key table
+and filled from `option_data`, including a symbol whose checkpoint marker
+already covers the window, and that fill does not call ThetaData. A symbol
+is finished only when every session in the window has a checkpoint and every
+stored contract day has both summaries. The next morning
 fills symbols that are new to the join and any session the daily job missed
 once that session is no longer the latest one. A morning with nothing missing
 does no ThetaData work.

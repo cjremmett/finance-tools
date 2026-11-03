@@ -13,6 +13,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from thetadata_etl.calendar import (
+    VALUE_FIRST_ACCESS,
     backfill_sessions,
     coverage_holds,
     missing_runs,
@@ -33,6 +34,7 @@ from thetadata_etl.catalog import (
     latest_option_volumes,
     loaded_backfill_pairs,
     option_session_row_count,
+    require_contract_keys,
     summary_gap_symbols_sql,
 )
 from thetadata_etl.config import Settings
@@ -60,7 +62,6 @@ from thetadata_etl.datasets import (
     RESOLVE_OPTION_SESSION,
     RESOLVE_SYMBOL_FETCH_DATE,
     SEND_THETADATA_DISCORD,
-    SUMMARY_GAP_CHUNK,
     SYMBOL_CSV_EXISTS,
     backfill_marker_key,
     backfill_marker_symbol,
@@ -469,13 +470,10 @@ def _summary_gap_symbols(settings: Settings, symbols: list[str]) -> set[str]:
     client = QuackCatalog(settings.quack_uri, settings.quack_token)
     try:
         ensure_option_tables(client, settings.iceberg_catalog_uri)
-        found: set[str] = set()
-        for offset in range(0, len(symbols), SUMMARY_GAP_CHUNK):
-            activity.heartbeat(offset)
-            chunk = symbols[offset : offset + SUMMARY_GAP_CHUNK]
-            rows = client.execute(summary_gap_symbols_sql(chunk))
-            found.update(require_option_symbol(str(row[0])) for row in rows)
-        return found
+        activity.heartbeat("summary gaps")
+        require_contract_keys(client)
+        rows = client.execute(summary_gap_symbols_sql(symbols))
+        return {require_option_symbol(str(row[0])) for row in rows}
     finally:
         client.close()
 
@@ -556,7 +554,7 @@ def plan_option_backfill_activity(observed_at: str) -> BackfillPlan:
     with _thetadata_gate(settings) as gate:
         with gate.lease(OPTION_BACKFILL_WORKFLOW, heartbeat=activity.heartbeat):
             client = _theta_client(settings.thetadata_api_key)
-        for year in sorted({today.year - 1, today.year}):
+        for year in range(VALUE_FIRST_ACCESS.year, today.year + 1):
             activity.heartbeat(str(year))
             with gate.lease(OPTION_BACKFILL_WORKFLOW, heartbeat=activity.heartbeat):
                 frame = client.calendar_year(str(year))

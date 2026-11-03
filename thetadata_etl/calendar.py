@@ -70,29 +70,31 @@ def previous_trading_session(today: date, holidays: dict[date, str]) -> date:
     )
 
 
-def subtract_year(day: date) -> date:
-    try:
-        return day.replace(year=day.year - 1)
-    except ValueError:
-        return date(day.year - 1, 2, 28)
+# Options Value rejects history before this date. Earlier dates need Standard.
+VALUE_FIRST_ACCESS = date(2020, 1, 1)
 
 
 def backfill_sessions(
     excluded: date, holidays: dict[date, str]
 ) -> tuple[date, list[date]]:
-    """Trading days from one calendar year before `excluded`, excluding that day."""
-    start = subtract_year(excluded)
+    """Trading days on or after the Value plan's first access date, before `excluded`."""
+    if excluded <= VALUE_FIRST_ACCESS:
+        raise RuntimeError(
+            "backfill excluded session "
+            f"{excluded.isoformat()} is on or before {VALUE_FIRST_ACCESS.isoformat()}"
+        )
     days: list[date] = []
-    cursor = start
+    cursor = VALUE_FIRST_ACCESS
     while cursor < excluded:
         if session_type(cursor, holidays) in TRADING_TYPES:
             days.append(cursor)
         cursor += timedelta(days=1)
     if not days:
         raise RuntimeError(
-            f"backfill window {start.isoformat()}..{excluded.isoformat()} has no trading days"
+            "backfill window "
+            f"{VALUE_FIRST_ACCESS.isoformat()}..{excluded.isoformat()} has no trading days"
         )
-    return start, days
+    return days[0], days
 
 
 def publication_dates(sessions: list[date], excluded: date) -> dict[date, date]:

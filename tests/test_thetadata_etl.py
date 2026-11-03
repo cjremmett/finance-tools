@@ -19,7 +19,6 @@ from thetadata_etl.calendar import (
     publication_dates,
     resolve_option_session,
     sessions_to_inspect,
-    subtract_year,
 )
 from thetadata_etl.catalog import (
     SCHEMA_SQL,
@@ -33,6 +32,8 @@ from thetadata_etl.catalog import (
     backfill_open_interest_sql,
     backfill_pairs_sql,
     backfill_volume_sql,
+    contract_key_insert_sql,
+    create_option_contract_key_sql,
     count_sql,
     create_option_data_sql,
     create_option_open_interest_sql,
@@ -52,6 +53,7 @@ from thetadata_etl.config import DEFAULT_JOB_PRIORITIES, Settings
 from thetadata_etl.datasets import (
     BACKFILL_SYMBOL_FAILED,
     OPTION_BACKFILL_WORKFLOW,
+    OPTION_CONTRACT_KEY_TABLE,
     OPTION_DATA_TABLE,
     OPTION_DATA_WORKFLOW,
     OPTION_OPEN_INTEREST_TABLE,
@@ -534,6 +536,12 @@ def test_option_append_sql_skips_symbols_already_loaded() -> None:
     assert OPTION_OPEN_INTEREST_TABLE in interest_sql
     assert '"right" VARCHAR' in interest_sql
     assert '"total_open_interest" BIGINT' in interest_sql
+    key_sql = create_option_contract_key_sql()
+    assert OPTION_CONTRACT_KEY_TABLE in key_sql
+    assert '"right" VARCHAR' in key_sql
+    keys = contract_key_insert_sql(part)
+    assert "ANTI JOIN" in keys
+    assert 'GROUP BY csv."symbol", csv."date", csv."right"' in keys
     plain = option_insert_sql(part, [])
     assert "WHERE" not in plain
     assert '"symbol", "expiration", "strike", "right"' in plain
@@ -564,12 +572,13 @@ def test_option_append_sql_skips_symbols_already_loaded() -> None:
     )
     assert appended == 2
     inserts = [sql for sql in client.statements if sql.startswith("INSERT INTO")]
-    assert len(inserts) == 3
+    assert len(inserts) == 4
     assert all("NOT IN ('AAPL')" in sql for sql in inserts[:2])
     assert all("MSFT" not in sql.split("WHERE", 1)[-1] for sql in inserts)
     assert any(OPTION_DATA_TABLE in sql for sql in inserts)
     assert any(OPTION_VOLUME_TABLE in sql for sql in inserts)
-    assert inserts[2].startswith(f"INSERT INTO {OPTION_OPEN_INTEREST_TABLE}")
+    assert any(OPTION_CONTRACT_KEY_TABLE in sql for sql in inserts)
+    assert inserts[3].startswith(f"INSERT INTO {OPTION_OPEN_INTEREST_TABLE}")
     assert all("getenv" not in sql for sql in inserts)
 
     loaded = _RecordingQuack(
@@ -587,9 +596,10 @@ def test_option_append_sql_skips_symbols_already_loaded() -> None:
         == 0
     )
     loaded_inserts = [sql for sql in loaded.statements if sql.startswith("INSERT INTO")]
-    assert len(loaded_inserts) == 1
-    assert "ANTI JOIN" in loaded_inserts[0]
-    assert OPTION_OPEN_INTEREST_TABLE in loaded_inserts[0]
+    assert len(loaded_inserts) == 2
+    assert all("ANTI JOIN" in sql for sql in loaded_inserts)
+    assert OPTION_CONTRACT_KEY_TABLE in loaded_inserts[0]
+    assert OPTION_OPEN_INTEREST_TABLE in loaded_inserts[1]
 
 
 class _Gate:
@@ -727,20 +737,24 @@ def test_settings_require_redis_and_reject_bad_limits(
 def test_backfill_window_keeps_early_closes_and_excludes_the_latest_session() -> None:
     excluded = date(2026, 10, 27)
     holidays = {
+        date(2020, 1, 1): "full_close",
         date(2025, 11, 28): "early_close",
         date(2025, 12, 25): "full_close",
     }
-    assert subtract_year(date(2024, 2, 29)) == date(2023, 2, 28)
     assert previous_trading_session(date(2026, 10, 28), holidays) == excluded
     start, sessions = backfill_sessions(excluded, holidays)
-    assert start == date(2025, 10, 27)
+    assert start == date(2020, 1, 2)
     assert sessions[0] == start
     assert sessions[-1] == date(2026, 10, 26)
     assert excluded not in sessions
+    assert date(2019, 12, 31) not in sessions
+    assert date(2020, 1, 1) not in sessions
     assert date(2025, 11, 28) in sessions
     assert date(2025, 12, 25) not in sessions
     assert date(2025, 11, 1) not in sessions
     assert all(day.weekday() < 5 for day in sessions)
+    with pytest.raises(RuntimeError, match="on or before 2020-01-01"):
+        backfill_sessions(date(2020, 1, 1), holidays)
     published = publication_dates(sessions, excluded)
     assert published[sessions[-1]] == excluded
     assert published[sessions[0]] == sessions[1]
@@ -1015,8 +1029,11 @@ def test_backfill_insert_skips_loaded_symbol_dates_and_writes_volume() -> None:
     assert 'GROUP BY d."symbol", d."date", d."right"' in interest_history
     gaps = summary_gap_symbols_sql(["MSFT"])
     assert gaps.count("ANTI JOIN") == 2
-    assert 'interest."right" = d."right"' in gaps
-    assert "volume." in gaps and '"right"' not in gaps.split("volume", 1)[1].split("UNION", 1)[0]
+    assert OPTION_CONTRACT_KEY_TABLE in gaps
+    assert OPTION_DATA_TABLE not in gaps
+    assert 'interest."right" = k."right"' in gaps
+    assert "IN ('MSFT')" in gaps
+    assert '"right"' not in gaps.split("UNION", 1)[0]
     with pytest.raises(ValueError):
         summary_backfill_sql(OPTION_DATA_TABLE, ["AAPL"])
     with pytest.raises(ValueError):
@@ -1047,8 +1064,11 @@ def test_backfill_insert_skips_loaded_symbol_dates_and_writes_volume() -> None:
     )
     assert appended == 2
     inserts = [sql for sql in writer.statements if sql.startswith("INSERT INTO")]
-    assert len(inserts) == 5
+    assert len(inserts) == 6
     assert all("ANTI JOIN" in sql for sql in inserts)
+    assert any(
+        OPTION_CONTRACT_KEY_TABLE in sql and "read_csv" in sql for sql in inserts
+    )
     assert any(OPTION_VOLUME_TABLE in sql and "read_csv" in sql for sql in inserts)
     assert any(
         OPTION_OPEN_INTEREST_TABLE in sql and "read_csv" in sql for sql in inserts
@@ -1084,23 +1104,25 @@ def test_backfill_plan_skips_symbols_the_marker_already_covers(
             "securities/stocks/2026-10-27.csv": snapshot,
             "securities/option_underlyings/2026-10-27.csv": snapshot,
             backfill_marker_key("AAPL"): (
-                b'{"start":"2025-10-27","through":"2026-10-26"}'
+                b'{"start":"2020-01-01","through":"2026-10-26"}'
             ),
             backfill_marker_key("IBM"): (
-                b'{"start":"2025-10-27","through":"2026-10-01"}'
+                b'{"start":"2025-10-27","through":"2026-10-26"}'
             ),
         }
     )
+    client = _YearClient()
     monkeypatch.setattr(activities, "garage_store", lambda _settings: store)
     monkeypatch.setattr(activities, "_thetadata_gate", _quiet_gate)
-    monkeypatch.setattr(activities, "_theta_client", lambda _api_key: _YearClient())
+    monkeypatch.setattr(activities, "_theta_client", lambda _api_key: client)
     monkeypatch.setattr(activities, "_summary_gap_symbols", lambda _settings, _symbols: set())
     plan = activities.plan_option_backfill_activity("2026-10-28T12:30:00+00:00")
+    assert client.years == [str(year) for year in range(2020, 2027)]
     assert plan.excluded == "2026-10-27"
-    assert plan.window_start == "2025-10-27"
+    assert plan.window_start == "2020-01-01"
     assert plan.window_end == "2026-10-26"
     assert plan.excluded not in plan.sessions
-    assert plan.sessions[0] == "2025-10-27"
+    assert plan.sessions[0] == "2020-01-01"
     assert plan.sessions[-1] == "2026-10-26"
     assert plan.symbols == ["IBM", "MSFT"]
     assert plan.covered == 1
@@ -1118,10 +1140,10 @@ def test_backfill_plan_includes_a_covered_symbol_missing_a_summary(
             "securities/stocks/2026-10-27.csv": snapshot,
             "securities/option_underlyings/2026-10-27.csv": snapshot,
             backfill_marker_key("AAPL"): (
-                b'{"start":"2025-10-27","through":"2026-10-26"}'
+                b'{"start":"2020-01-01","through":"2026-10-26"}'
             ),
             backfill_marker_key("MSFT"): (
-                b'{"start":"2025-10-27","through":"2026-10-26"}'
+                b'{"start":"2020-01-01","through":"2026-10-26"}'
             ),
         }
     )
@@ -1264,8 +1286,12 @@ class _MemoryStore:
 
 
 class _YearClient:
+    def __init__(self) -> None:
+        self.years: list[str] = []
+
     def calendar_year(self, year: str) -> pl.DataFrame:
-        assert year in {"2025", "2026"}
+        self.years.append(year)
+        assert year in {str(value) for value in range(2020, 2027)}
         return pl.DataFrame()
 
 
