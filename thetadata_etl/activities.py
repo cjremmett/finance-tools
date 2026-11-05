@@ -115,11 +115,11 @@ def _thetadata_gate(settings: Settings):
         gate.close()
 
 
-def _theta_client(api_key: str):
+def _theta_client(settings: Settings):
     logging.getLogger("thetadata").setLevel(logging.ERROR)
-    from thetadata import ThetaClient
+    from thetadata_etl.session import shared_theta_client
 
-    return ThetaClient(api_key=api_key, dataframe_type="polars")
+    return shared_theta_client(settings.thetadata_api_key, settings.redis_url)
 
 
 def _calendar_type(frame: object, day: date) -> str:
@@ -178,6 +178,7 @@ def fetch_and_upload_symbols_activity(request: SymbolSnapshotRequest) -> int:
             settings.thetadata_api_key,
             gate,
             heartbeat=activity.heartbeat,
+            redis_url=settings.redis_url,
         )
     body, row_count = build_symbol_csv(frame, date.fromisoformat(request.fetch_date))
     key = object_key(request.dataset, request.fetch_date)
@@ -214,11 +215,11 @@ def resolve_option_session_activity(observed_at: str) -> SessionResolution:
         if gate_box["gate"] is None:
             gate_box["gate"] = redis_gate(settings)
         gate = gate_box["gate"]
+        client = client_box.get("client")
+        if client is None:
+            client = _theta_client(settings)
+            client_box["client"] = client
         with gate.lease(OPTION_DATA_WORKFLOW, heartbeat=activity.heartbeat):
-            client = client_box.get("client")
-            if client is None:
-                client = _theta_client(settings.thetadata_api_key)
-                client_box["client"] = client
             frame = client.calendar_on_date(day)
         return _calendar_type(frame, day)
 
@@ -265,8 +266,7 @@ def confirm_option_open_interest_activity(session: SessionResolution) -> None:
 
     frame = None
     with _thetadata_gate(settings) as gate:
-        with gate.lease(OPTION_DATA_WORKFLOW, heartbeat=activity.heartbeat):
-            client = _theta_client(settings.thetadata_api_key)
+        client = _theta_client(settings)
         with gate.lease(OPTION_DATA_WORKFLOW, heartbeat=activity.heartbeat):
             try:
                 fetched = request_open_interest(client, symbol, oi_end)
@@ -343,8 +343,7 @@ def fetch_option_batch_activity(batch: OptionBatch) -> BatchFetchResult:
     fetched = 0
     errors: list[BaseException] = []
     with _thetadata_gate(settings) as gate:
-        with gate.lease(OPTION_DATA_WORKFLOW, heartbeat=activity.heartbeat):
-            client = _theta_client(settings.thetadata_api_key)
+        client = _theta_client(settings)
         fetched, errors = _fetch_missing(
             store,
             client,
@@ -552,8 +551,7 @@ def plan_option_backfill_activity(observed_at: str) -> BackfillPlan:
     today = moment.astimezone(EASTERN).date()
     holidays: dict[date, str] = {}
     with _thetadata_gate(settings) as gate:
-        with gate.lease(OPTION_BACKFILL_WORKFLOW, heartbeat=activity.heartbeat):
-            client = _theta_client(settings.thetadata_api_key)
+        client = _theta_client(settings)
         for year in range(VALUE_FIRST_ACCESS.year, today.year + 1):
             activity.heartbeat(str(year))
             with gate.lease(OPTION_BACKFILL_WORKFLOW, heartbeat=activity.heartbeat):
@@ -646,8 +644,7 @@ def fetch_option_backfill_symbol_activity(
     fetched = 0
     as_of = datetime.now(EASTERN).date()
     with _thetadata_gate(settings) as gate:
-        with gate.lease(OPTION_BACKFILL_WORKFLOW, heartbeat=activity.heartbeat):
-            client = _theta_client(settings.thetadata_api_key)
+        client = _theta_client(settings)
         for run in missing_runs(sessions, missing):
             for chunk in chunk_sessions(run, BACKFILL_CHUNK_SESSIONS):
                 activity.heartbeat(f"{symbol}:{chunk[0].isoformat()}")

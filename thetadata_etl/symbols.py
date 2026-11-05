@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from datetime import date
 
@@ -19,14 +18,14 @@ def fetch_symbol_frame(
     api_key: str,
     gate: object,
     heartbeat: Callable[[], None] | None = None,
+    *,
+    redis_url: str,
 ) -> pl.DataFrame:
-    # ThetaClient logs the auth response, including the session id, at INFO.
-    logging.getLogger("thetadata").setLevel(logging.ERROR)
-    from thetadata import ThetaClient
+    from thetadata_etl.session import shared_theta_client
 
     method_name = FETCH_METHODS[require_dataset(dataset)]
+    client = shared_theta_client(api_key, redis_url)
     with gate.lease(SECURITIES_WORKFLOW, heartbeat=heartbeat):
-        client = ThetaClient(api_key=api_key, dataframe_type="polars")
         frame = getattr(client, method_name)()
     if not isinstance(frame, pl.DataFrame):
         raise RuntimeError(
