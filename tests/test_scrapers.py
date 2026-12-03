@@ -268,39 +268,44 @@ _X_MONEY_RATES_HTML = """
   <h1>X Money Stored Value Account Rates</h1>
   <table>
     <tr>
-      <td>The X Subscription</td>
-      <td>Free or Plus</td>
-      <td>Premium, Super, Ultra</td>
+      <th>X Subscription Plan</th>
+      <th colspan="2"></th>
+      <th>Annual Percentage Yield ("APY")*</th>
+      <th>Interest Rate</th>
     </tr>
     <tr>
-      <td>Legacy X Premium</td>
-      <td>Basic, Premium, or no subscription</td>
-      <td>Premium+</td>
-    </tr>
-    <tr>
-      <td>Standard Annual Percentage Yield ("APY")*</td>
+      <th rowspan="3">Free or Plus (Legacy: Basic, Premium, or no subscription)</th>
+      <td colspan="2">Standard Rate</td>
       <td>4.00%</td>
-      <td>6.00%</td>
-    </tr>
-    <tr>
-      <td>Standard Interest Rate</td>
       <td>3.92%</td>
-      <td>5.83%</td>
     </tr>
     <tr>
-      <td>Boosted Annual Percentage Yield ("APY")**</td>
+      <td rowspan="2">Boosted Rate**</td>
+      <td>For the first $150,000</td>
       <td>6.00%</td>
-      <td>N/A</td>
+      <td>5.83%</td>
     </tr>
     <tr>
-      <td>Boosted Interest Rate**</td>
+      <td>Any amount above $150,000</td>
+      <td>4.00%</td>
+      <td>3.92%</td>
+    </tr>
+    <tr>
+      <th rowspan="2">Premium, Super, Ultra (Legacy: Premium+)</th>
+      <td rowspan="2">Standard Rate</td>
+      <td>For the first $150,000</td>
+      <td>6.00%</td>
       <td>5.83%</td>
-      <td>N/A</td>
+    </tr>
+    <tr>
+      <td>Any amount above $150,000</td>
+      <td>4.00%</td>
+      <td>3.92%</td>
     </tr>
   </table>
   <p>
     *Annual Percentage Yield ("APY") and interest rate is effective as of
-    10/12/2026. APY and interest rate are variable and subject to change
+    12/01/2026. APY and interest rate are variable and subject to change
     at any time.
   </p>
 </main>
@@ -310,14 +315,52 @@ _X_MONEY_RATES_HTML = """
 def test_x_money_parser_reads_premium_plus_apy() -> None:
     result = parse_x_money(_X_MONEY_RATES_HTML)
     assert result.source == "x_money"
-    assert result.source_effective_date == "2026-10-12"
+    assert result.source_effective_date == "2026-12-01"
     assert [
-        (item.product_key, item.product_name, item.rate_percent)
+        (item.product_key, item.product_name, item.rate_percent, item.metadata)
         for item in result.observations
     ] == [
-        ("x_money_premium_plus_apy", "X Money Premium+ APY", "6"),
+        (
+            "x_money_premium_plus_apy",
+            "X Money Premium+ APY (first $150,000)",
+            "6",
+            {"balance_tier": "For the first $150,000"},
+        ),
+        (
+            "x_money_premium_plus_apy_above_150000",
+            "X Money Premium+ APY (above $150,000)",
+            "4",
+            {"balance_tier": "Any amount above $150,000"},
+        ),
     ]
     assert all(item.product_type == "savings_apy" for item in result.observations)
+
+
+def test_x_money_parser_reads_a_single_premium_plus_rate() -> None:
+    result = parse_x_money(
+        """
+        <table>
+          <tr>
+            <th>X Subscription Plan</th>
+            <th colspan="2"></th>
+            <th>Annual Percentage Yield ("APY")*</th>
+            <th>Interest Rate</th>
+          </tr>
+          <tr>
+            <th>Premium, Super, Ultra (Legacy: Premium+)</th>
+            <td colspan="2">Standard Rate</td>
+            <td>6.50%</td>
+            <td>6.30%</td>
+          </tr>
+        </table>
+        <p>effective as of 10/12/2026</p>
+        """
+    )
+    assert [
+        (item.product_key, item.product_name, item.rate_percent, item.metadata)
+        for item in result.observations
+    ] == [("x_money_premium_plus_apy", "X Money Premium+ APY", "6.5", {})]
+    assert result.source_effective_date == "2026-10-12"
 
 
 def test_x_money_parser_rejects_missing_table() -> None:
@@ -326,25 +369,31 @@ def test_x_money_parser_rejects_missing_table() -> None:
 
 
 def test_x_money_parser_rejects_na_for_required_apy() -> None:
-    html = _X_MONEY_RATES_HTML.replace("<td>6.00%</td>", "<td>N/A</td>", 1)
+    html = _X_MONEY_RATES_HTML.replace(
+        "<td rowspan=\"2\">Standard Rate</td>\n      <td>For the first $150,000</td>\n      <td>6.00%</td>",
+        "<td rowspan=\"2\">Standard Rate</td>\n      <td>For the first $150,000</td>\n      <td>N/A</td>",
+        1,
+    )
     with pytest.raises(ScrapeError, match="numeric APY"):
         parse_x_money(html)
 
 
 def test_x_money_parser_rejects_partial_table() -> None:
-    with pytest.raises(ScrapeError, match="Standard APY"):
+    with pytest.raises(ScrapeError, match="standard APY"):
         parse_x_money(
             """
             <table>
               <tr>
-                <td>The X Subscription</td>
-                <td>Free or Plus</td>
-                <td>Premium, Super, Ultra</td>
+                <th>X Subscription Plan</th>
+                <th colspan="2"></th>
+                <th>Annual Percentage Yield ("APY")*</th>
+                <th>Interest Rate</th>
               </tr>
               <tr>
-                <td>Legacy X Premium</td>
-                <td>Basic, Premium, or no subscription</td>
-                <td>Premium+</td>
+                <th>Premium, Super, Ultra (Legacy: Premium+)</th>
+                <td colspan="2">Boosted Rate</td>
+                <td>N/A</td>
+                <td>N/A</td>
               </tr>
             </table>
             """
