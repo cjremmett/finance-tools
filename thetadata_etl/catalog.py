@@ -217,10 +217,20 @@ def backfill_pairs_sql(symbols: list[str], start: str, end: str) -> str:
     )
 
 
-def backfill_insert_sql(part_key: str) -> str:
+def backfill_insert_sql(
+    part_key: str, symbols: list[str], start: str, end: str
+) -> str:
+    # Existence is symbol+date. The contract-key table is that grain, and
+    # the caller passes one symbol so the hash stays tiny. Joining the
+    # contract fact table here pins the whole unpartitioned scan in RAM.
     key = require_backfill_part_key(part_key)
+    quoted = _symbol_list(symbols)
+    first = require_fetch_date(start)
+    last = require_fetch_date(end)
     columns = ", ".join(_sql_name(name) for name in OPTION_COLUMNS)
     csv_columns = ", ".join(f"csv.{_sql_name(name)}" for name in OPTION_COLUMNS)
+    symbol = _sql_name("symbol")
+    day = _sql_name("date")
     return f"""
 INSERT INTO {OPTION_DATA_TABLE} ({columns})
 SELECT {csv_columns}
@@ -229,9 +239,14 @@ FROM read_csv(
     header = true,
     columns = {_option_csv_columns()}
 ) AS csv
-ANTI JOIN {OPTION_DATA_TABLE} AS existing
-    ON existing.{_sql_name('symbol')} = csv.{_sql_name('symbol')}
-    AND existing.{_sql_name('date')} = csv.{_sql_name('date')}
+ANTI JOIN (
+    SELECT DISTINCT loaded.{symbol} AS {symbol}, loaded.{day} AS {day}
+    FROM {OPTION_CONTRACT_KEY_TABLE} AS loaded
+    WHERE loaded.{symbol} IN ({quoted})
+        AND loaded.{day} BETWEEN DATE '{first}' AND DATE '{last}'
+) AS existing
+    ON existing.{symbol} = csv.{symbol}
+    AND existing.{day} = csv.{day}
 """.strip()
 
 
@@ -659,7 +674,7 @@ def append_backfill_part(
     end = require_fetch_date(window_end)
     ensure_option_tables(client, catalog_uri)
     before = client.scalar(backfill_count_sql(validated, start, end))
-    client.execute(backfill_insert_sql(key))
+    client.execute(backfill_insert_sql(key, validated, start, end))
     client.execute(contract_key_insert_sql(key))
     client.execute(backfill_volume_sql(key))
     client.execute(backfill_open_interest_sql(key))

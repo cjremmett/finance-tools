@@ -54,7 +54,8 @@ _PART_KEY = re.compile(
     r"^securities/option_data/\d{4}-\d{2}-\d{2}/part-\d{4}\.csv$"
 )
 _BACKFILL_PART_KEY = re.compile(
-    r"^securities/option_backfill/parts/\d{4}-\d{2}-\d{2}/part-\d{4}\.csv$"
+    r"^securities/option_backfill/parts/\d{4}-\d{2}-\d{2}/"
+    r"part-\d{4}(?:-[A-Za-z0-9._-]+)?\.csv$"
 )
 _BACKFILL_MARKER_KEY = re.compile(
     r"^securities/option_backfill/(?P<symbol>[A-Za-z0-9._-]+)\.json$"
@@ -150,6 +151,16 @@ def backfill_part_key(window_end: str, batch_index: int) -> str:
     return (
         f"{KEY_PREFIX}/option_backfill/parts/"
         f"{require_fetch_date(window_end)}/part-{batch_index:04d}.csv"
+    )
+
+
+def backfill_symbol_part_key(window_end: str, batch_index: int, symbol: str) -> str:
+    if batch_index < 0:
+        raise ValueError("batch index must be >= 0")
+    return (
+        f"{KEY_PREFIX}/option_backfill/parts/"
+        f"{require_fetch_date(window_end)}/"
+        f"part-{batch_index:04d}-{require_option_symbol(symbol)}.csv"
     )
 
 

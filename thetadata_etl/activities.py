@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextvars
 import io
 import json
 import logging
+import threading
+from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -65,7 +68,7 @@ from thetadata_etl.datasets import (
     SYMBOL_CSV_EXISTS,
     backfill_marker_key,
     backfill_marker_symbol,
-    backfill_part_key,
+    backfill_symbol_part_key,
     eastern_fetch_date,
     object_key,
     option_complete_key,
@@ -486,6 +489,40 @@ def _latest_snapshot(store: GarageStore) -> str:
     )
 
 
+_HEARTBEAT_INTERVAL_SECONDS = 20
+
+
+def _beat_while[T](detail: str, work: Callable[[], T]) -> T:
+    """Heartbeat across a blocking DuckDB call.
+
+    The append queries run longer than the activity heartbeat timeout.
+    A beat from this thread keeps Temporal from starting a second attempt
+    while the first statement still holds the DuckDB memory limit.
+    """
+    stop = threading.Event()
+    context = contextvars.copy_context()
+
+    def pulse() -> None:
+        while not stop.wait(_HEARTBEAT_INTERVAL_SECONDS):
+            try:
+                activity.heartbeat(detail)
+            except BaseException:
+                return
+
+    activity.heartbeat(detail)
+    beater = threading.Thread(
+        target=lambda: context.run(pulse),
+        name="backfill-heartbeat",
+        daemon=True,
+    )
+    beater.start()
+    try:
+        return work()
+    finally:
+        stop.set()
+        beater.join(timeout=2)
+
+
 def _csv_has_data(body: bytes) -> bool:
     newline = body.find(b"\n")
     if newline < 0:
@@ -681,37 +718,54 @@ def append_option_backfill_batch_activity(request: BackfillAppendRequest) -> int
         return 0
     store = garage_store(settings)
     for symbol in symbols:
-        activity.heartbeat(symbol)
-        for day in sessions:
+        for index, day in enumerate(sessions):
+            if index % 20 == 0:
+                activity.heartbeat(f"{symbol}:{day}")
             key = option_symbol_key(day, symbol)
             if not store.exists(key):
                 raise RuntimeError(f"missing option checkpoint {key}")
     from thetadata_etl.catalog import QuackCatalog
 
-    client = QuackCatalog(settings.quack_uri, settings.quack_token)
-    try:
-        ensure_option_tables(client, settings.iceberg_catalog_uri)
-        present = loaded_backfill_pairs(client, symbols, window_start, window_end)
-    finally:
-        client.close()
-    bodies: list[bytes] = []
+    def load_present() -> set[tuple[str, str]]:
+        client = QuackCatalog(settings.quack_uri, settings.quack_token)
+        try:
+            ensure_option_tables(client, settings.iceberg_catalog_uri)
+            return loaded_backfill_pairs(
+                client, symbols, window_start, window_end
+            )
+        finally:
+            client.close()
+
+    present = _beat_while("loaded pairs", load_present)
+    appended = 0
     for symbol in symbols:
-        activity.heartbeat(symbol)
-        for day in sessions:
+        bodies: list[bytes] = []
+        for index, day in enumerate(sessions):
+            if index % 20 == 0:
+                activity.heartbeat(f"{symbol}:{day}")
             if (symbol, day) in present:
                 continue
             body = store.get_bytes(option_symbol_key(day, symbol))
             if _csv_has_data(body):
                 bodies.append(body)
-    appended = 0
-    if bodies:
-        part_key = backfill_part_key(window_end, request.batch_index)
-        store.put_csv(part_key, concat_checkpoint_csvs(bodies))
-        appended = append_backfill_csv(
-            settings, part_key, symbols, window_start, window_end
-        )
-    else:
-        backfill_symbol_summaries(settings, symbols)
+        if bodies:
+            part_key = backfill_symbol_part_key(
+                window_end, request.batch_index, symbol
+            )
+            store.put_csv(part_key, concat_checkpoint_csvs(bodies))
+            appended += _beat_while(
+                symbol,
+                lambda part_key=part_key, symbol=symbol: append_backfill_csv(
+                    settings, part_key, [symbol], window_start, window_end
+                ),
+            )
+        else:
+            _beat_while(
+                symbol,
+                lambda symbol=symbol: backfill_symbol_summaries(
+                    settings, [symbol]
+                ),
+            )
     payload = json.dumps({"start": window_start, "through": window_end}).encode(
         "utf-8"
     )

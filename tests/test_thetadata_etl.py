@@ -60,6 +60,7 @@ from thetadata_etl.datasets import (
     OPTION_VOLUME_TABLE,
     backfill_marker_key,
     backfill_part_key,
+    backfill_symbol_part_key,
     eastern_fetch_date,
     latest_shared_snapshot,
     object_key,
@@ -1007,11 +1008,21 @@ def test_backfill_insert_skips_loaded_symbol_dates_and_writes_volume() -> None:
         require_backfill_part_key("securities/option_data/2026-10-26/part-0000.csv")
     key = backfill_part_key(date(2026, 10, 26).isoformat(), 0)
     assert key == "securities/option_backfill/parts/2026-10-26/part-0000.csv"
-    insert = backfill_insert_sql(key)
+    symbol_key = backfill_symbol_part_key("2026-10-26", 3, "TSLA")
+    assert symbol_key == (
+        "securities/option_backfill/parts/2026-10-26/part-0003-TSLA.csv"
+    )
+    assert require_backfill_part_key(symbol_key) == symbol_key
+    insert = backfill_insert_sql(symbol_key, ["TSLA"], "2020-01-02", "2026-10-26")
     volume = backfill_volume_sql(key)
     interest = backfill_open_interest_sql(key)
     assert "ANTI JOIN" in insert
-    assert OPTION_DATA_TABLE in insert
+    assert insert.startswith(f"INSERT INTO {OPTION_DATA_TABLE}")
+    assert OPTION_CONTRACT_KEY_TABLE in insert
+    assert f"FROM {OPTION_DATA_TABLE}" not in insert
+    assert f"JOIN {OPTION_DATA_TABLE}" not in insert
+    assert "IN ('TSLA')" in insert
+    assert "BETWEEN DATE '2020-01-02' AND DATE '2026-10-26'" in insert
     assert "ANTI JOIN" in volume
     assert "GROUP BY" in volume
     assert OPTION_VOLUME_TABLE in volume
@@ -1066,6 +1077,12 @@ def test_backfill_insert_skips_loaded_symbol_dates_and_writes_volume() -> None:
     inserts = [sql for sql in writer.statements if sql.startswith("INSERT INTO")]
     assert len(inserts) == 6
     assert all("ANTI JOIN" in sql for sql in inserts)
+    data_insert = next(
+        sql for sql in inserts if sql.startswith(f"INSERT INTO {OPTION_DATA_TABLE}")
+    )
+    assert OPTION_CONTRACT_KEY_TABLE in data_insert
+    assert f"FROM {OPTION_DATA_TABLE}" not in data_insert
+    assert "IN ('AAPL')" in data_insert
     assert any(
         OPTION_CONTRACT_KEY_TABLE in sql and "read_csv" in sql for sql in inserts
     )
@@ -1206,6 +1223,70 @@ def test_backfill_append_fills_summaries_when_contracts_are_already_stored(
     assert summarized == [["AAPL"]]
     assert backfill_marker_key("AAPL") in store.puts
     assert not any("option_backfill/parts/" in key for key in store.puts)
+
+
+def test_backfill_append_inserts_each_symbol_separately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions = ["2026-10-23", "2026-10-26"]
+    store = _MemoryStore(
+        {
+            option_symbol_key(day, symbol): (
+                f"symbol,date\n{symbol},{day}\n".encode()
+            )
+            for symbol in ("MSFT", "AAPL")
+            for day in sessions
+        }
+    )
+    _required_settings(monkeypatch)
+    beats: list[str] = []
+    monkeypatch.setattr(
+        activities.activity, "heartbeat", lambda detail="": beats.append(str(detail))
+    )
+    monkeypatch.setattr(activities, "garage_store", lambda _settings: store)
+
+    class _Catalog:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("thetadata_etl.catalog.QuackCatalog", _Catalog)
+    monkeypatch.setattr(activities, "ensure_option_tables", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        activities, "loaded_backfill_pairs", lambda *_args, **_kwargs: set()
+    )
+    calls: list[tuple[str, list[str]]] = []
+
+    def record(_settings, part_key, symbols, _start, _end) -> int:
+        calls.append((part_key, list(symbols)))
+        return 3
+
+    monkeypatch.setattr(activities, "append_backfill_csv", record)
+
+    def reject_summaries(*_args, **_kwargs):
+        raise AssertionError("every symbol has contracts to insert")
+
+    monkeypatch.setattr(activities, "backfill_symbol_summaries", reject_summaries)
+    appended = activities.append_option_backfill_batch_activity(
+        BackfillAppendRequest(
+            symbols=["MSFT", "AAPL"],
+            sessions=sessions,
+            window_start="2026-10-23",
+            window_end="2026-10-26",
+            batch_index=3,
+        )
+    )
+    assert appended == 6
+    assert calls == [
+        (backfill_symbol_part_key("2026-10-26", 3, "MSFT"), ["MSFT"]),
+        (backfill_symbol_part_key("2026-10-26", 3, "AAPL"), ["AAPL"]),
+    ]
+    assert beats.count("MSFT") >= 1
+    assert beats.count("AAPL") >= 1
+    assert backfill_marker_key("MSFT") in store.puts
+    assert backfill_marker_key("AAPL") in store.puts
 
 
 def test_backfill_fetch_skips_checkpointed_days_and_a_covering_marker(
