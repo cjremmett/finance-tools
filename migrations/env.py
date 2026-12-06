@@ -6,6 +6,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from crypto_carry.database import Base as CryptoCarryBase
 from interest_rates_scraper.database import Base
 from kalshi_markets.database import Base as KalshiBase
 
@@ -17,7 +18,7 @@ config.set_main_option(
     "sqlalchemy.url",
     os.getenv("DATABASE_URL", config.get_main_option("sqlalchemy.url")),
 )
-target_metadata = [Base.metadata, KalshiBase.metadata]
+target_metadata = [Base.metadata, KalshiBase.metadata, CryptoCarryBase.metadata]
 
 
 def run_migrations_offline() -> None:

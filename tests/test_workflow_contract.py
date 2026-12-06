@@ -5,10 +5,13 @@ from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 
 from crypto_carry.activities import (
-    fetch_crypto_carry_activity,
+    prepare_bitcoin_carry_weekly_activity,
+    record_bitcoin_carry_activity,
+    sample_bitcoin_carry_activity,
+    send_bitcoin_carry_alert_activity,
     send_crypto_carry_discord_message_activity,
 )
-from crypto_carry.workflows import CryptoCarryWorkflow
+from crypto_carry.workflows import CryptoCarryWeeklyWorkflow, CryptoCarryWorkflow
 from finance_tools.worker import ACTIVITIES, WORKFLOWS
 from marketparquet_etl.activities import (
     append_marketparquet_stock_days_activity,
@@ -117,6 +120,7 @@ def test_combined_worker_registers_all_jobs() -> None:
         InterestRateScrapeWorkflow,
         KalshiMarketMonitorWorkflow,
         CryptoCarryWorkflow,
+        CryptoCarryWeeklyWorkflow,
         ThetaDataSecuritiesWorkflow,
         ThetaDataOptionDataWorkflow,
         ThetaDataOptionBackfillWorkflow,
@@ -134,7 +138,10 @@ def test_combined_worker_registers_all_jobs() -> None:
         poll_and_stage_kalshi_markets_activity,
         send_kalshi_discord_message_activity,
         mark_kalshi_notification_batch_sent_activity,
-        fetch_crypto_carry_activity,
+        sample_bitcoin_carry_activity,
+        record_bitcoin_carry_activity,
+        send_bitcoin_carry_alert_activity,
+        prepare_bitcoin_carry_weekly_activity,
         send_crypto_carry_discord_message_activity,
         resolve_symbol_fetch_date_activity,
         ensure_securities_catalog_activity,

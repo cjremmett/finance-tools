@@ -8,8 +8,8 @@ This repository contains a shared Temporal worker pool that monitors:
 - Every CD rate currently advertised by Marcus.
 - X Money Premium+ standard APY for each published balance tier.
 - Newly created Kalshi prediction markets in configured categories.
-- Coinbase BTC/ETH spot prices and simple carry APYs for listed CME Bitcoin
-  and Ether futures.
+- Coinbase Bitcoin spot prices and annualized carry yields for dated Coinbase
+  BIT futures.
 - Daily ThetaData stock symbols and option underlyings, stored as dated CSVs
   in Garage and appended to the `securities_data` Iceberg warehouse.
 - The previous session's option prices, volume, and open interest for symbols
@@ -49,6 +49,7 @@ Every replica in the worker pool registers this complete Temporal contract:
 | `InterestRateScrapeWorkflow` | `finance-tools` | None |
 | `KalshiMarketMonitorWorkflow` | `finance-tools` | None |
 | `CryptoCarryWorkflow` | `finance-tools` | None |
+| `CryptoCarryWeeklyWorkflow` | `finance-tools` | None |
 | `ThetaDataSecuritiesWorkflow` | `finance-tools` | None |
 | `ThetaDataOptionDataWorkflow` | `finance-tools` | None |
 | `ThetaDataOptionBackfillWorkflow` | `finance-tools` | None |
@@ -159,7 +160,7 @@ The downloaded key files under `kalshi_markets/` are not read by the worker.
 After putting the key ID and a base64-encoded PEM in `.env`, delete those local
 plaintext files manually if they are no longer needed.
 
-## Crypto carry digest
+## Bitcoin carry alerts
 
 `CryptoCarryWorkflow` runs on the same `finance-tools` task queue:
 
@@ -176,27 +177,26 @@ Configure the shared worker with:
 CRYPTO_CARRY_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
 ```
 
-Each run fetches Coinbase BTC-USD and ETH-USD spots and delayed CME Bitcoin
-and Ether futures quotes from TradingView's public futures scanner. It reports
-the simple carry APY of every listed standard BTC and ETH contract with at
-least seven days to expiry, picking long-spot/short-futures or
-short-spot/long-futures so the APY is non-negative. Fees, margin interest, and
-spread are ignored. Micros, Friday weeklies, euro-quoted, ratio, and volatility
-contracts are excluded.
+Every 15 minutes the workflow reads Coinbase's public BTC-USD and dated BIT
+order books. For each expiry with at least seven days remaining, it considers
+buying spot at the ask and shorting futures at the bid, and shorting spot at
+the bid and buying futures at the ask. It uses enough quoted spot depth to
+match one futures contract, takes the higher signed yield, and annualizes it
+on spot notional using the time to expiry. Fees, margin and financing costs
+are excluded. The alert's BTC price is the spot midpoint.
 
-APY uses spot notional: `((F - S) / S) * 365 / days`, where `days` is the
-actual time remaining until CME last trade (16:00 Europe/London on the
-contract's expiration date). Front-month APYs are omitted when fewer than
-seven days remain because they are dominated by a short tenor rather than
-the basis.
+The workflow skips futures books with missing, stale, or insufficient quotes.
+It flags contracts marked view-only in Coinbase's public listing. It writes
+each measured yield to PostgreSQL in the `crypto_carry` schema and alerts
+when the highest observed yield exceeds 8% while armed. A valid observation
+strictly below 8% re-arms the alert. An empty check or a yield of exactly 8%
+leaves the alert armed or disarmed as before. Failed activities surface in
+Temporal.
 
-CME crypto futures cash-settle to CF Benchmarks (BRR / ETHUSD_RR), not
-Coinbase, so this is a theoretical basis screen rather than a locked delivery
-arb. CME Group's own delayed-quote pages block automated access; the scanner
-is unofficial and delayed. Schema drift or a missing asset fails the run and
-sends a Discord failure message after Temporal exhausts three activity
-attempts. Successful runs always post the digest; there is no database
-snapshot.
+`CryptoCarryWeeklyWorkflow` sends the current BTC midpoint and the minimum
+and maximum recorded yields across expiries over the preceding week at
+6:00 a.m. Eastern on Saturday. The report includes the number of contract
+observations, or indicates when the week has no recorded data.
 
 ## ThetaData securities snapshot
 
@@ -398,11 +398,14 @@ while it is still running.
 ## Temporal Schedules
 
 The following schedules run interest-rate checks hourly on the hour, the
-Kalshi, crypto-carry, and ThetaData securities jobs daily at 5:00 a.m. Eastern,
+Kalshi and ThetaData securities jobs daily at 5:00 a.m. Eastern,
 the ThetaData option chain job daily at 7:00 a.m. Eastern, the option
 history backfill daily at 8:30 a.m. Eastern, and the MarketParquet stock and
-ETF job daily at 6:00 a.m. Eastern. Overlap `Skip` on the backfill
-leaves an 8:30 trigger alone while an earlier backfill run is still open:
+ETF job daily at 6:00 a.m. Eastern. The Bitcoin carry check runs every 15 minutes
+and its weekly report runs at 6:00 a.m. Eastern on Saturday. The carry check
+keeps the existing schedule ID `crypto-carry-daily`. Use `temporal schedule
+update` for that ID when it already exists. Overlap `Skip` on the backfill
+leaves an 8:30 trigger alone while an earlier backfill run is still open.
 
 ```bash
 temporal schedule create \
@@ -424,11 +427,20 @@ temporal schedule create \
 
 temporal schedule create \
   --schedule-id crypto-carry-daily \
-  --cron "0 5 * * *" \
-  --time-zone "America/New_York" \
+  --interval 15m \
+  --catchup-window 5m \
   --overlap-policy Skip \
   --workflow-id crypto-carry-daily \
   --type CryptoCarryWorkflow \
+  --task-queue finance-tools
+
+temporal schedule create \
+  --schedule-id crypto-carry-weekly \
+  --cron "0 6 * * Sat" \
+  --time-zone "America/New_York" \
+  --overlap-policy Skip \
+  --workflow-id crypto-carry-weekly \
+  --type CryptoCarryWeeklyWorkflow \
   --task-queue finance-tools
 
 temporal schedule create \

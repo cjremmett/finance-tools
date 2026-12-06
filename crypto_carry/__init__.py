@@ -1,1 +1,1 @@
-"""CME bitcoin/ether carry-APY Discord digest."""
+"""Coinbase Bitcoin futures carry alerts and weekly history."""

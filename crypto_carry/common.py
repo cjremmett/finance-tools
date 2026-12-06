@@ -1,41 +1,46 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import requests
 
-USER_AGENT = "finance-tools-crypto-carry/0.1 (+personal monitoring)"
-
 
 class ScrapeError(RuntimeError):
-    """Raised when a source cannot be fetched or parsed safely."""
+    """Raised when Coinbase data cannot be fetched or parsed safely."""
 
 
 def fetch_json(
-    method: str,
     url: str,
     timeout_seconds: float,
     *,
-    payload: dict[str, Any] | None = None,
+    params: dict[str, str | int],
+    missing_ok: bool = False,
 ) -> Any:
     try:
-        response = requests.request(
-            method,
+        response = requests.get(
             url,
-            json=payload,
+            params=params,
             headers={
-                "User-Agent": USER_AGENT,
+                "User-Agent": "finance-tools-crypto-carry/0.1 (+personal monitoring)",
                 "Accept": "application/json",
+                "Cache-Control": "no-cache",
             },
             timeout=timeout_seconds,
         )
+        if missing_ok and response.status_code == 404:
+            return None
         response.raise_for_status()
-    except requests.RequestException as exc:
-        raise ScrapeError(f"request failed for {url}: {exc}") from exc
-
-    if not response.content.strip():
-        raise ScrapeError(f"empty response from {url}")
-    try:
         return response.json()
-    except ValueError as exc:
-        raise ScrapeError(f"invalid JSON from {url}") from exc
+    except (requests.RequestException, ValueError) as exc:
+        raise ScrapeError(f"Coinbase request failed for {url}: {exc}") from exc
+
+
+def parse_timestamp(value: str) -> datetime:
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise ScrapeError(f"invalid timestamp: {value!r}") from exc
+    if timestamp.tzinfo is None:
+        raise ScrapeError(f"timestamp requires a time zone: {value!r}")
+    return timestamp

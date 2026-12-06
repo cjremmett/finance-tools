@@ -8,11 +8,14 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from crypto_carry.activities import (
-    fetch_crypto_carry_activity,
+    prepare_bitcoin_carry_weekly_activity,
+    record_bitcoin_carry_activity,
+    sample_bitcoin_carry_activity,
+    send_bitcoin_carry_alert_activity,
     send_crypto_carry_discord_message_activity,
 )
 from crypto_carry.config import Settings
-from crypto_carry.workflows import CryptoCarryWorkflow
+from crypto_carry.workflows import CryptoCarryWeeklyWorkflow, CryptoCarryWorkflow
 
 
 async def run_worker() -> None:
@@ -26,9 +29,12 @@ async def run_worker() -> None:
         worker = Worker(
             client,
             task_queue=settings.temporal_task_queue,
-            workflows=[CryptoCarryWorkflow],
+            workflows=[CryptoCarryWorkflow, CryptoCarryWeeklyWorkflow],
             activities=[
-                fetch_crypto_carry_activity,
+                sample_bitcoin_carry_activity,
+                record_bitcoin_carry_activity,
+                send_bitcoin_carry_alert_activity,
+                prepare_bitcoin_carry_weekly_activity,
                 send_crypto_carry_discord_message_activity,
             ],
             activity_executor=activity_executor,
