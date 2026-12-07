@@ -188,8 +188,8 @@ are excluded. The alert's BTC price is the spot midpoint.
 The workflow skips futures books with missing, stale, or insufficient quotes.
 It flags contracts marked view-only in Coinbase's public listing. It writes
 each measured yield to PostgreSQL in the `crypto_carry` schema and alerts
-when the highest observed yield exceeds 8% while armed. A valid observation
-strictly below 8% re-arms the alert. An empty check or a yield of exactly 8%
+when the highest observed yield exceeds 15% while armed. A valid observation
+strictly below 15% re-arms the alert. An empty check or a yield of exactly 15%
 leaves the alert armed or disarmed as before. Failed activities surface in
 Temporal.
 

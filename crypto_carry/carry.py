@@ -7,7 +7,7 @@ from crypto_carry.coinbase import BookLevel, Contract, OrderBook
 from crypto_carry.models import CarryRow
 
 MIN_TIME_TO_EXPIRY = timedelta(days=7)
-ALERT_THRESHOLD = Decimal("8")
+ALERT_THRESHOLD = Decimal("15")
 
 
 def _fill_price(levels: tuple[BookLevel, ...], amount: Decimal) -> Decimal | None:

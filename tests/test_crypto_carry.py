@@ -8,7 +8,7 @@ import pytest
 from temporalio import workflow
 from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 
-from crypto_carry.carry import carry_row
+from crypto_carry.carry import ALERT_THRESHOLD, carry_row
 from crypto_carry.coinbase import (
     BookLevel,
     Contract,
@@ -127,6 +127,7 @@ def test_alert_and_weekly_message_show_bitcoin_and_yields() -> None:
     assert row is not None
     alert = build_alert(CarrySnapshot(NOW.isoformat(), "9995", [row]))
     assert "BTC $9,995.00" in alert
+    assert f"above {ALERT_THRESHOLD}%" in alert
     assert "short spot / buy futures" in alert
     assert CONTRACT.product_id in alert
     report = build_weekly_report(Decimal("40000"), WeeklyRange("-0.35", "10.50", 20))

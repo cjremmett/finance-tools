@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import requests
 
+from crypto_carry.carry import ALERT_THRESHOLD
 from crypto_carry.common import parse_timestamp
 from crypto_carry.config import Settings
 from crypto_carry.models import CarrySnapshot, WeeklyRange
@@ -17,7 +18,7 @@ DIRECTIONS = {
 def build_alert(snapshot: CarrySnapshot) -> str:
     observed = int(parse_timestamp(snapshot.observed_at).timestamp())
     lines = [
-        "**BTC carry yield above 8%**",
+        f"**BTC carry yield above {ALERT_THRESHOLD}%**",
         f"BTC ${Decimal(snapshot.spot_price):,.2f} · <t:{observed}:F>",
     ]
     for row in snapshot.rows:
