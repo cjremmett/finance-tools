@@ -137,6 +137,13 @@ category remains excluded from market alerts until it is explicitly added to
 `KALSHI_CATEGORY_WHITELIST`. Exhausted polling retries send a failure message
 and leave the cutoff unchanged.
 
+The monitor requests 250 markets per page to reduce gateway timeouts.
+For HTTP 429, 500, 502, 503, or 504, it retries the same Kalshi request
+with exponential backoff for up to six attempts, keeping earlier pages.
+After a 504 it halves the market page size for the retry and restores the
+usual limit on the next page. Polling allows 45 minutes per attempt and
+95 minutes across attempts to accommodate multi-day catch-ups.
+
 `KALSHI_MIN_MARKET_DURATION_DAYS` filters markets whose scheduled trading
 window (`open_time` through `close_time`) is shorter than the configured number
 of 24-hour days. The default `0` disables the filter, decimal values are

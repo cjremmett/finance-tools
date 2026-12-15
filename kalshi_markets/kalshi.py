@@ -16,6 +16,8 @@ from kalshi_markets.config import Settings
 from kalshi_markets.models import MarketFetchResult, NewMarket
 
 BASE_URL = "https://external-api.kalshi.com/trade-api/v2"
+RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+MAX_HTTP_ATTEMPTS = 6
 EVENT_RETRY_INITIAL_DELAY_SECONDS = 5.0
 EVENT_RETRY_MAX_DELAY_SECONDS = 60.0
 SECONDS_PER_DAY = 24 * 60 * 60
@@ -97,7 +99,7 @@ class KalshiClient:
         self, path: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         url = f"{BASE_URL}{path}"
-        for attempt in range(6):
+        for attempt in range(1, MAX_HTTP_ATTEMPTS + 1):
             minimum_interval = 1 / self.settings.kalshi_requests_per_second
             remaining = minimum_interval - (time.monotonic() - self._last_request_at)
             if remaining > 0:
@@ -109,15 +111,34 @@ class KalshiClient:
                 timeout=self.settings.http_timeout_seconds,
             )
             self._last_request_at = time.monotonic()
-            if response.status_code != 429:
-                response.raise_for_status()
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise RuntimeError(f"unexpected Kalshi response for {path}")
-                return payload
-            if attempt == 5:
-                response.raise_for_status()
-            time.sleep(min(0.5 * (2**attempt), 10))
+            if (
+                response.status_code in RETRYABLE_HTTP_STATUSES
+                and attempt < MAX_HTTP_ATTEMPTS
+            ):
+                # Keep the cursor, but give slow market queries less work.
+                # Copy the params so the next page uses the usual limit.
+                if (
+                    response.status_code == 504
+                    and path == "/markets"
+                    and params
+                    and "limit" in params
+                ):
+                    params = {**params, "limit": max(1, params["limit"] // 2)}
+                delay = min(0.5 * 2 ** (attempt - 1), 10)
+                LOGGER.warning(
+                    "Kalshi %s returned HTTP %d on attempt %d, retrying in %gs",
+                    path,
+                    response.status_code,
+                    attempt,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise RuntimeError(f"unexpected Kalshi response for {path}")
+            return payload
         raise RuntimeError("unreachable Kalshi retry state")
 
     def _paginate(
@@ -128,6 +149,7 @@ class KalshiClient:
     ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         cursor: str | None = None
+        page_number = 0
         while True:
             page_params = dict(params)
             if cursor:
@@ -137,6 +159,11 @@ class KalshiClient:
             if not isinstance(page_items, list):
                 raise RuntimeError(f"Kalshi response omitted {item_key}")
             items.extend(page_items)
+            page_number += 1
+            if path == "/markets" and page_number % 100 == 0:
+                LOGGER.info(
+                    "Fetched %d Kalshi markets in %d pages", len(items), page_number
+                )
             cursor = payload.get("cursor") or None
             if not cursor:
                 return items
@@ -252,7 +279,7 @@ class KalshiClient:
             "/markets",
             "markets",
             {
-                "limit": 1000,
+                "limit": 250,
                 "min_created_ts": lower_bound,
                 "max_created_ts": upper_bound,
                 "mve_filter": "exclude",

@@ -37,8 +37,9 @@ class KalshiMarketMonitorWorkflow:
                         workflow_run_id=info.run_id,
                         observed_at=workflow.now().isoformat(),
                     ),
-                    start_to_close_timeout=timedelta(minutes=15),
-                    schedule_to_close_timeout=timedelta(minutes=35),
+                    # A multi-day catch-up can spend many minutes retrying slow pages.
+                    start_to_close_timeout=timedelta(minutes=45),
+                    schedule_to_close_timeout=timedelta(minutes=95),
                     retry_policy=retry_policy,
                     result_type=StageResult,
                 )

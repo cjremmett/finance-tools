@@ -5,8 +5,10 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+import requests
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from temporalio import workflow
@@ -354,6 +356,84 @@ def test_failure_message_is_sanitized_and_bounded() -> None:
     assert len(message) <= DISCORD_CONTENT_LIMIT
 
 
+@pytest.fixture
+def http_client(monkeypatch):
+    client = object.__new__(KalshiClient)
+    client.settings = _settings("sqlite://")
+    client._last_request_at = 0.0
+    client._headers = Mock(return_value={})
+    client.session = Mock(spec=requests.Session)
+    clock = Mock()
+    clock.monotonic.side_effect = range(1, 100)
+    monkeypatch.setattr("kalshi_markets.kalshi.time", clock)
+    return client, clock.sleep
+
+
+def _response(status: int, body: bytes = b"") -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response._content = body
+    return response
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503])
+def test_kalshi_retries_only_the_failed_page(http_client, status):
+    client, sleep = http_client
+    client.session.get.side_effect = [
+        _response(200, b'{"markets":[{"ticker":"A"}],"cursor":"next"}'),
+        _response(status),
+        _response(200, b'{"markets":[{"ticker":"B"}]}'),
+    ]
+
+    rows = client._paginate("/markets", "markets", {"limit": 250})
+
+    assert rows == [{"ticker": "A"}, {"ticker": "B"}]
+    assert [call.kwargs["params"] for call in client.session.get.call_args_list] == [
+        {"limit": 250},
+        {"limit": 250, "cursor": "next"},
+        {"limit": 250, "cursor": "next"},
+    ]
+    sleep.assert_called_once_with(0.5)
+
+
+def test_gateway_timeout_shrinks_only_the_slow_market_page(http_client):
+    client, sleep = http_client
+    client.session.get.side_effect = [
+        _response(200, b'{"markets":[{"ticker":"A"}],"cursor":"slow"}'),
+        _response(504),
+        _response(504),
+        _response(200, b'{"markets":[{"ticker":"B"}],"cursor":"last"}'),
+        _response(200, b'{"markets":[{"ticker":"C"}]}'),
+    ]
+
+    rows = client._paginate("/markets", "markets", {"limit": 250})
+
+    assert [row["ticker"] for row in rows] == ["A", "B", "C"]
+    assert [call.kwargs["params"] for call in client.session.get.call_args_list] == [
+        {"limit": 250},
+        {"limit": 250, "cursor": "slow"},
+        {"limit": 125, "cursor": "slow"},
+        {"limit": 62, "cursor": "slow"},
+        {"limit": 250, "cursor": "last"},
+    ]
+    assert [call.args[0] for call in sleep.call_args_list] == [0.5, 1]
+
+
+@pytest.mark.parametrize("status, delays", [(504, [0.5, 1, 2, 4, 8]), (401, [])])
+def test_kalshi_raises_after_retry_budget_or_permanent_error(
+    http_client, status, delays
+):
+    client, sleep = http_client
+    client.session.get.return_value = _response(status)
+
+    with pytest.raises(requests.HTTPError) as error:
+        client._get("/markets")
+
+    assert error.value.response.status_code == status
+    assert client.session.get.call_count == len(delays) + 1
+    assert [call.args[0] for call in sleep.call_args_list] == delays
+
+
 def test_kalshi_client_retries_event_resolution_without_refetching_markets(
     monkeypatch,
 ) -> None:
@@ -429,6 +509,7 @@ def test_kalshi_client_retries_event_resolution_without_refetching_markets(
     assert [market.ticker for market in result.markets] == ["KXALIENS-26AUG"]
     assert result.categories == ["Economics", "Science and Technology"]
     assert calls[0][0] == "/markets"
+    assert calls[0][1]["limit"] == 250
     assert calls[0][1]["mve_filter"] == "exclude"
     assert sum(path == "/markets" for path, _ in calls) == 1
     assert sum(path == "/events" for path, _ in calls) == 4
