@@ -42,7 +42,14 @@ from kalshi_markets.activities import (
     poll_and_stage_kalshi_markets_activity,
     send_kalshi_discord_message_activity,
 )
-from kalshi_markets.workflows import KalshiMarketMonitorWorkflow
+from kalshi_markets.statement_job import (
+    notify_kalshi_statement_failure,
+    record_kalshi_statement,
+)
+from kalshi_markets.workflows import (
+    KalshiAccountStatementWorkflow,
+    KalshiMarketMonitorWorkflow,
+)
 from thetadata_etl.activities import (
     append_option_backfill_batch_activity,
     append_option_batch_activity,
@@ -119,6 +126,7 @@ def test_combined_worker_registers_all_jobs() -> None:
     assert WORKFLOWS == (
         InterestRateScrapeWorkflow,
         KalshiMarketMonitorWorkflow,
+        KalshiAccountStatementWorkflow,
         CryptoCarryWorkflow,
         CryptoCarryWeeklyWorkflow,
         ThetaDataSecuritiesWorkflow,
@@ -138,6 +146,8 @@ def test_combined_worker_registers_all_jobs() -> None:
         poll_and_stage_kalshi_markets_activity,
         send_kalshi_discord_message_activity,
         mark_kalshi_notification_batch_sent_activity,
+        record_kalshi_statement,
+        notify_kalshi_statement_failure,
         sample_bitcoin_carry_activity,
         record_bitcoin_carry_activity,
         send_bitcoin_carry_alert_activity,

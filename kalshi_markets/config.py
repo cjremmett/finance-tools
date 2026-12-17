@@ -27,6 +27,7 @@ class Settings:
     kalshi_requests_per_second: float
     kalshi_event_resolution_timeout_seconds: float
     minimum_market_duration_days: float
+    statement_discord_webhook_url: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -78,6 +79,9 @@ class Settings:
                 "postgresql+psycopg://finance-tools:finance-tools@postgresql:5432/finance_tools",
             ),
             discord_webhook_url=_required("KALSHI_DISCORD_WEBHOOK_URL"),
+            statement_discord_webhook_url=os.getenv(
+                "KALSHI_STATEMENT_DISCORD_WEBHOOK_URL", ""
+            ).strip(),
             kalshi_api_key_id=_required("KALSHI_API_KEY_ID"),
             kalshi_private_key_base64=_required("KALSHI_PRIVATE_KEY_BASE64"),
             category_whitelist=categories,

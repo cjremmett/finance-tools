@@ -8,6 +8,8 @@ This repository contains a shared Temporal worker pool that monitors:
 - Every CD rate currently advertised by Marcus.
 - X Money Premium+ standard APY for each published balance tier.
 - Newly created Kalshi prediction markets in configured categories.
+- A daily Kalshi Predictions account statement with estimated sale proceeds,
+  lifetime and daily P&L, and open order progress.
 - Coinbase Bitcoin spot prices and annualized carry yields for dated Coinbase
   BIT futures.
 - Daily ThetaData stock symbols and option underlyings, stored as dated CSVs
@@ -48,6 +50,7 @@ Every replica in the worker pool registers this complete Temporal contract:
 | --- | --- | --- |
 | `InterestRateScrapeWorkflow` | `finance-tools` | None |
 | `KalshiMarketMonitorWorkflow` | `finance-tools` | None |
+| `KalshiAccountStatementWorkflow` | `finance-tools` | None |
 | `CryptoCarryWorkflow` | `finance-tools` | None |
 | `CryptoCarryWeeklyWorkflow` | `finance-tools` | None |
 | `ThetaDataSecuritiesWorkflow` | `finance-tools` | None |
@@ -166,6 +169,61 @@ created while event resolution is waiting are included in the following run.
 The downloaded key files under `kalshi_markets/` are not read by the worker.
 After putting the key ID and a base64-encoded PEM in `.env`, delete those local
 plaintext files manually if they are no longer needed.
+
+## Kalshi account statement
+
+`KalshiAccountStatementWorkflow` runs at 4:55 a.m. Eastern on its own
+Temporal schedule. It reads the primary Predictions account across exchange
+shards using the monitor's existing Kalshi credentials. It never places or
+cancels orders. The screener's categories and duration filters do not apply.
+
+Set `KALSHI_STATEMENT_DISCORD_WEBHOOK_URL` in `.env` to a private channel's
+webhook. When blank, the job saves the daily baseline silently. Statements
+and failure alerts use only this webhook. After editing the value, recreate
+the worker with the following command.
+
+```bash
+docker compose up -d --no-deps --force-recreate worker
+```
+
+- **Account value** adds cash to estimated net sale proceeds and separately
+  marked remainders. The job walks [YES or NO bids](https://docs.kalshi.com/getting_started/orderbook_responses)
+  from highest to lowest, excluding your own resting bids. It assumes your
+  resting orders can be canceled before selling. It applies the
+  [taker fee](https://kalshi.com/docs/kalshi-fee-schedule.pdf) at each level,
+  including series multipliers, event overrides, market waivers and
+  [direct-member rounding](https://docs.kalshi.com/getting_started/fee_rounding).
+  Depth is aggregated and can move during collection, so execution and exact
+  fees may differ. The job supports the quadratic fee schedules for $1
+  contracts and fails on an unknown fee model. Unsellable contracts use the
+  published settlement value when available, otherwise the last trade
+  (complemented for NO). These amounts are labeled separately.
+- **All-time net P&L** subtracts net funding from account value. Funding
+  includes applied deposits, withdrawals and transfers across the primary
+  account boundary. Trading sums realized P&L less fees and remaining cost
+  basis plus current position value across [live](https://docs.kalshi.com/api-reference/portfolio/get-positions)
+  and [archived](https://docs.kalshi.com/api-reference/historical/get-historical-positions)
+  markets. Applied interest and incentive credits are itemized separately.
+  Other credits and any remaining reconciliation difference appear separately.
+- **Open-position P&L** compares each currently held market's cumulative
+  trading P&L with the latest saved observation. The report shows both
+  timestamps, includes new positions and partial sales, and excludes markets
+  that are now flat. The first observation has no comparison.
+- **Open orders** show price, filled and original quantities, fill percentage
+  and remaining quantity.
+
+Migration `0005` adds `kalshi_markets.account_statements`. Each observation
+retains per-market P&L for unsettled markets, including flat markets that can
+be reopened. Pending Discord messages are cleared as delivery succeeds.
+Temporal receives only a run identifier. A manual run also sets the baseline
+for the next statement.
+
+```bash
+temporal workflow start \
+  --type KalshiAccountStatementWorkflow \
+  --task-queue finance-tools \
+  --workflow-id "kalshi-statement-$(date +%s)"
+```
 
 ## Bitcoin carry alerts
 
@@ -405,7 +463,8 @@ while it is still running.
 ## Temporal Schedules
 
 The following schedules run interest-rate checks hourly on the hour, the
-Kalshi and ThetaData securities jobs daily at 5:00 a.m. Eastern,
+Kalshi statement at 4:55 a.m. Eastern, the Kalshi screener and ThetaData
+securities jobs daily at 5:00 a.m. Eastern,
 the ThetaData option chain job daily at 7:00 a.m. Eastern, the option
 history backfill daily at 8:30 a.m. Eastern, and the MarketParquet stock and
 ETF job daily at 6:00 a.m. Eastern. The Bitcoin carry check runs every 15 minutes
@@ -421,6 +480,16 @@ temporal schedule create \
   --overlap-policy Skip \
   --workflow-id interest-rates-hourly \
   --type InterestRateScrapeWorkflow \
+  --task-queue finance-tools
+
+temporal schedule create \
+  --schedule-id kalshi-statement-daily \
+  --cron "55 4 * * *" \
+  --time-zone "America/New_York" \
+  --overlap-policy Skip \
+  --catchup-window 1h \
+  --workflow-id kalshi-statement-daily \
+  --type KalshiAccountStatementWorkflow \
   --task-queue finance-tools
 
 temporal schedule create \

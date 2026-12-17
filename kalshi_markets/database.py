@@ -56,6 +56,15 @@ class Base(DeclarativeBase):
     metadata = MetaData(schema=DB_SCHEMA)
 
 
+class AccountStatement(Base):
+    __tablename__ = "account_statements"
+
+    run_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    market_pnl: Mapped[dict[str, str]] = mapped_column(JSON)
+    pending_messages: Mapped[list[str]] = mapped_column(JSON)
+
+
 class MonitorState(Base):
     __tablename__ = "monitor_state"
 

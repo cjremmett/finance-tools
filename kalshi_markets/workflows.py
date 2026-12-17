@@ -96,3 +96,27 @@ class KalshiMarketMonitorWorkflow:
             )
             raise
         raise RuntimeError("Kalshi workflow reached an invalid state")
+
+
+@workflow.defn(name="KalshiAccountStatementWorkflow")
+class KalshiAccountStatementWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        run_id = workflow.info().run_id
+        retries = RetryPolicy(initial_interval=timedelta(seconds=5), maximum_attempts=3)
+        try:
+            await workflow.execute_activity(
+                "record_kalshi_statement",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=3),
+                schedule_to_close_timeout=timedelta(minutes=10),
+                retry_policy=retries,
+            )
+        except Exception:
+            await workflow.execute_activity(
+                "notify_kalshi_statement_failure",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=retries,
+            )
+            raise
