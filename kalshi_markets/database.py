@@ -300,3 +300,14 @@ def mark_batch_sent(
         if state.next_batch_index >= len(state.notification_batches):
             state.notification_status = "sent"
         state.updated_at = datetime.now(timezone.utc)
+
+
+class IncentiveReport(Base):
+    __tablename__ = "incentive_reports"
+
+    run_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    periods: Mapped[list[dict[str, Any]]] = mapped_column(JSON, deferred=True)
+    messages: Mapped[list[str]] = mapped_column(JSON)
+    csv_content: Mapped[str] = mapped_column(Text, deferred=True)
+    next_batch: Mapped[int] = mapped_column(Integer, default=0)

@@ -120,3 +120,27 @@ class KalshiAccountStatementWorkflow:
                 retry_policy=retries,
             )
             raise
+
+
+@workflow.defn(name="KalshiIncentiveMonitorWorkflow")
+class KalshiIncentiveMonitorWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        run_id = workflow.info().run_id
+        retries = RetryPolicy(initial_interval=timedelta(seconds=10), maximum_attempts=3)
+        try:
+            await workflow.execute_activity(
+                "report_kalshi_incentives",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=20),
+                schedule_to_close_timeout=timedelta(hours=1),
+                retry_policy=retries,
+            )
+        except Exception:
+            await workflow.execute_activity(
+                "notify_kalshi_incentive_failure",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=2),
+                retry_policy=retries,
+            )
+            raise

@@ -146,8 +146,11 @@ class KalshiClient:
         path: str,
         item_key: str,
         params: dict[str, Any],
+        *,
+        cursor_key: str = "cursor",
     ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
+        seen: set[str] = set()
         cursor: str | None = None
         page_number = 0
         while True:
@@ -164,9 +167,12 @@ class KalshiClient:
                 LOGGER.info(
                     "Fetched %d Kalshi markets in %d pages", len(items), page_number
                 )
-            cursor = payload.get("cursor") or None
-            if not cursor:
+            cursor = payload.get(cursor_key)
+            if cursor is None or cursor == "":
                 return items
+            if not isinstance(cursor, str) or cursor in seen:
+                raise RuntimeError(f"Invalid or repeated Kalshi cursor for {path}")
+            seen.add(cursor)
 
     def _search_categories(self) -> set[str]:
         taxonomy = self._get("/search/tags_by_categories").get(

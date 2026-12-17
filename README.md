@@ -8,6 +8,7 @@ This repository contains a shared Temporal worker pool that monitors:
 - Every CD rate currently advertised by Marcus.
 - X Money Premium+ standard APY for each published balance tier.
 - Newly created Kalshi prediction markets in configured categories.
+- Kalshi liquidity incentives, with a daily Discord digest and market-level CSV.
 - A daily Kalshi Predictions account statement with estimated sale proceeds,
   lifetime and daily P&L, and open order progress.
 - Coinbase Bitcoin spot prices and annualized carry yields for dated Coinbase
@@ -50,6 +51,7 @@ Every replica in the worker pool registers this complete Temporal contract:
 | --- | --- | --- |
 | `InterestRateScrapeWorkflow` | `finance-tools` | None |
 | `KalshiMarketMonitorWorkflow` | `finance-tools` | None |
+| `KalshiIncentiveMonitorWorkflow` | `finance-tools` | None |
 | `KalshiAccountStatementWorkflow` | `finance-tools` | None |
 | `CryptoCarryWorkflow` | `finance-tools` | None |
 | `CryptoCarryWeeklyWorkflow` | `finance-tools` | None |
@@ -169,6 +171,61 @@ created while event resolution is waiting are included in the following run.
 The downloaded key files under `kalshi_markets/` are not read by the worker.
 After putting the key ID and a base64-encoded PEM in `.env`, delete those local
 plaintext files manually if they are no longer needed.
+
+## Kalshi liquidity incentives
+
+`KalshiIncentiveMonitorWorkflow` runs once every morning at 5:30 Eastern,
+including weekends. Set `KALSHI_INCENTIVES_DISCORD_WEBHOOK_URL` in `.env`
+to a dedicated channel's webhook, redeploy the workers with migration
+`0006`, and create the schedule below. A blank webhook skips polling and
+leaves the first full inventory pending until the first configured run.
+
+The job uses the existing credentials to read the [active and upcoming
+liquidity programs](https://docs.kalshi.com/api-reference/incentive-programs/get-incentives)
+and market metadata. It applies `KALSHI_CATEGORY_WHITELIST` and
+`KALSHI_MIN_MARKET_DURATION_DAYS` to each morning's market schedules, even
+for short incentive periods. It excludes paused, closed and settled markets,
+including from removal notices. A pause followed by a return to trading
+can therefore cause a market to reappear as new. The monitor skips invalid
+incentive windows and ignores anticipated schedules.
+
+- The initial digest lists every matching event by category. Later reports
+  group changes by type, category and event, with the largest daily pools
+  first. Only the summary requests normal Discord notifications.
+- New coverage is announced when first seen and again on the first morning
+  it is active. A first sighting after the start generates one notice.
+  Programs entirely between checks can be missed.
+- Consecutive coverage continues silently unless the pool per 24 hours
+  changes by at least 5%, or target size, discount factor or account cap
+  changes. The monitor also flags date edits. Material renewals appear
+  when listed and again when they take effect.
+- An ending warning means no continuation was listed through the next
+  5:30 check. The next report confirms actual losses of coverage and
+  distinguishes scheduled endings, early removals and withdrawn listings.
+- Every summary includes a CSV, even with no changes. It has one row per
+  market and incentive period plus newly removed periods for one report.
+  Filter `change` for transitions, including small adjustments and renewals.
+  Quotes, spread, volume and open interest reflect the morning scan.
+  Daily pools scale the full shared reward by 24 hours divided by the period
+  length in hours. Actual earnings depend on [Kalshi's scoring rules](https://help.kalshi.com/en/articles/13823851-liquidity-incentive-program).
+  Large CSVs (9 MB or more) are zipped.
+
+PostgreSQL keeps snapshots, CSVs, messages and delivery progress in
+`kalshi_markets.incentive_reports`. A missing page or unresolved required
+metadata fails the poll without replacing the previous baseline. Unexpected
+losses of at least 20% of unexpired periods trigger a second scan. Discord
+retries resume at the first unconfirmed message before polling again.
+If Discord accepts a message just before a connection or worker failure,
+that message may be repeated. Exhausted retries trigger a failure alert.
+
+A manual run also updates the comparison baseline.
+
+```bash
+temporal workflow start \
+  --type KalshiIncentiveMonitorWorkflow \
+  --task-queue finance-tools \
+  --workflow-id "kalshi-incentives-$(date +%s)"
+```
 
 ## Kalshi account statement
 
@@ -464,8 +521,8 @@ while it is still running.
 
 The following schedules run interest-rate checks hourly on the hour, the
 Kalshi statement at 4:55 a.m. Eastern, the Kalshi screener and ThetaData
-securities jobs daily at 5:00 a.m. Eastern,
-the ThetaData option chain job daily at 7:00 a.m. Eastern, the option
+securities jobs daily at 5:00 a.m. Eastern, the incentive monitor at 5:30 a.m.
+Eastern, the ThetaData option chain job daily at 7:00 a.m. Eastern, the option
 history backfill daily at 8:30 a.m. Eastern, and the MarketParquet stock and
 ETF job daily at 6:00 a.m. Eastern. The Bitcoin carry check runs every 15 minutes
 and its weekly report runs at 6:00 a.m. Eastern on Saturday. The carry check
@@ -499,6 +556,16 @@ temporal schedule create \
   --overlap-policy Skip \
   --workflow-id kalshi-markets-daily \
   --type KalshiMarketMonitorWorkflow \
+  --task-queue finance-tools
+
+temporal schedule create \
+  --schedule-id kalshi-incentives-daily \
+  --cron "30 5 * * *" \
+  --time-zone "America/New_York" \
+  --overlap-policy Skip \
+  --catchup-window 1h \
+  --workflow-id kalshi-incentives-daily \
+  --type KalshiIncentiveMonitorWorkflow \
   --task-queue finance-tools
 
 temporal schedule create \

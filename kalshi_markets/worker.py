@@ -13,12 +13,17 @@ from kalshi_markets.activities import (
     send_kalshi_discord_message_activity,
 )
 from kalshi_markets.config import Settings
+from kalshi_markets.incentive_job import (
+    notify_incentive_failure,
+    report_incentives,
+)
 from kalshi_markets.statement_job import (
     notify_kalshi_statement_failure,
     record_kalshi_statement,
 )
 from kalshi_markets.workflows import (
     KalshiAccountStatementWorkflow,
+    KalshiIncentiveMonitorWorkflow,
     KalshiMarketMonitorWorkflow,
 )
 
@@ -34,13 +39,19 @@ async def run_worker() -> None:
         worker = Worker(
             client,
             task_queue=settings.temporal_task_queue,
-            workflows=[KalshiMarketMonitorWorkflow, KalshiAccountStatementWorkflow],
+            workflows=[
+                KalshiMarketMonitorWorkflow,
+                KalshiAccountStatementWorkflow,
+                KalshiIncentiveMonitorWorkflow,
+            ],
             activities=[
                 poll_and_stage_kalshi_markets_activity,
                 send_kalshi_discord_message_activity,
                 mark_kalshi_notification_batch_sent_activity,
                 record_kalshi_statement,
                 notify_kalshi_statement_failure,
+                report_incentives,
+                notify_incentive_failure,
             ],
             activity_executor=activity_executor,
         )

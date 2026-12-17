@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timezone
 
@@ -183,13 +184,28 @@ def build_failure_message(
     )[:DISCORD_CONTENT_LIMIT]
 
 
-def send_discord_message(content: str, settings: Settings | None = None) -> None:
+def send_discord_message(
+    content: str,
+    settings: Settings | None = None,
+    *,
+    attachment: tuple[str, bytes, str] | None = None,
+    silent: bool = False,
+) -> None:
     settings = settings or Settings.from_env()
+    payload = {"content": content, "allowed_mentions": {"parse": []}}
+    if silent:
+        payload["flags"] = 1 << 12  # SUPPRESS_NOTIFICATIONS
+    body = {"json": payload}
+    if attachment:
+        body = {
+            "data": {"payload_json": json.dumps(payload)},
+            "files": {"files[0]": attachment},
+        }
     for attempt in range(6):
         response = requests.post(
             settings.discord_webhook_url,
             params={"wait": "true"},
-            json={"content": content, "allowed_mentions": {"parse": []}},
+            **body,
             headers={"User-Agent": "finance-tools-kalshi-markets/0.1"},
             timeout=settings.http_timeout_seconds,
         )
